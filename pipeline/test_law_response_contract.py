@@ -119,6 +119,29 @@ class LawResponseContractTests(unittest.TestCase):
             with self.subTest(tag=tag), self.assertRaises(runner.RangeFetchError):
                 runner._precedent_case(changed, "20181101", 1)
 
+    def test_invalid_case_number_logs_public_serial_and_shape_only(self):
+        item = ET.fromstring(fixture("day.xml.gz")).find("prec")
+        serial = item.find("판례일련번호").text
+        item.find("사건번호").text = "2007가합12(1)"
+        with self.assertLogs(runner.log, level="ERROR") as logs, \
+                self.assertRaises(runner.RangeFetchError) as caught:
+            runner._precedent_case(item, "20181101", 2)
+        self.assertEqual(caught.exception.reason, "invalid_case_number")
+        line = "\n".join(logs.output)
+        self.assertIn(f"serial={serial}", line)
+        self.assertIn("page=2", line)
+        self.assertIn("shape=9999가가99(9)", line)
+        self.assertNotIn("2007가합12(1)", line)
+
+    def test_invalid_case_number_isolated_for_precedent_but_not_detc(self):
+        precedent = [{"start": "20070901", "end": "20070930", "failed_pages": [2],
+                      "attempts": 1, "last_error": "invalid_case_number"}]
+        detc = [{"kind": "detc", "page": 3, "attempts": 1, "last_error": "invalid_case_number"}]
+        self.assertTrue(runner.publication_allowed(precedent, incremental=True))
+        self.assertFalse(runner.publication_allowed(precedent))
+        self.assertFalse(runner.publication_allowed(precedent, incremental=True, circuit_broken=True))
+        self.assertFalse(runner.publication_allowed(detc, incremental=True))
+
     def test_full_court_without_separators_is_lossless_and_source_bound(self):
         item = ET.fromstring(fixture("day.xml.gz")).find("prec")
         item.find("사건번호").text = "대법원2026두31124"

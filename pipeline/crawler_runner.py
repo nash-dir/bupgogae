@@ -813,6 +813,23 @@ def _required_case_number(raw_number: str, source: str, page: int) -> str:
     return raw_number
 
 
+def _case_number_shape(raw_number: str, limit: int = 40) -> str:
+    """사건번호의 문자 종류만 남긴 형태 (숫자→9, 한글→가, 그 외 기호는 유지)."""
+    shape = []
+    for char in (raw_number or "")[:limit]:
+        if char.isdigit():
+            shape.append("9")
+        elif "가" <= char <= "힣":
+            shape.append("가")
+        elif char in " ,.()[]-~·/":
+            shape.append(char)
+        else:
+            shape.append("?")
+    if len(raw_number or "") > limit:
+        shape.append("…")
+    return "".join(shape) or "<empty>"
+
+
 def _precedent_case(item, date_range: str, page: int, replay=None) -> dict:
     serial = _required_numeric_serial(
         get_text(item, "판례일련번호"),
@@ -866,7 +883,13 @@ def _precedent_case(item, date_range: str, page: int, replay=None) -> dict:
         )
     except ValueError as exc:
         raise RangeFetchError(date_range, page, "conflicting_case_court") from exc
-    case_number = _required_case_number(number, date_range, page)
+    try:
+        case_number = _required_case_number(number, date_range, page)
+    except RangeFetchError as exc:
+        # 원문 정정 등록에 필요한 공개 일련번호와 형태만 남긴다 (원문은 기록하지 않음).
+        log.error("  사건번호 형식 오류 serial=%s range=%s page=%s reason=%s shape=%s",
+                  serial, date_range, page, exc.reason, _case_number_shape(number))
+        raise
     raw_date = get_text(item, "선고일자")
     if not raw_date:
         raise RangeFetchError(date_range, page, "missing_case_date")
@@ -1351,6 +1374,7 @@ def publication_allowed(failed: list[dict], *, incremental=False, circuit_broken
         item.get("last_error") in {"request_failed", "source_case_number_changed"}
         or (item.get("kind") != "detc" and item.get("last_error") in {
             "known_error_source_unavailable", "missing_tax_case_court",
+            "invalid_case_number",
         })
         for item in failed
     ))

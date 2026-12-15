@@ -26,7 +26,7 @@ readonly WARP_KEY_URL="https://pkg.cloudflareclient.com/pubkey.gpg"
 # Primary key fingerprint of Cloudflare's WARP package repository signing key.
 # A key rotation fails closed here (the cached package still works) until the
 # new fingerprint is reviewed and pinned.
-readonly WARP_KEY_FINGERPRINT="0000000000000000000000000000000000000000"
+readonly WARP_KEY_FINGERPRINT="C068A2B5771775193CBE1F2F6E2DD2174FA1C3BA"
 readonly WARP_PACKAGE_NAME="cloudflare-warp"
 readonly WARP_CACHE_DIR="${HOME}/.cache/cloudflare-warp-apt"
 readonly WARP_TRACE_URL="https://www.cloudflare.com/cdn-cgi/trace"

@@ -23,11 +23,28 @@ jobs:
 
       # Secret이 없는 격리 job에서만 root WARP daemon과 실제 route를 검증한다.
       # 승인된 저장소 관리자가 Cloudflare 약관을 검토한 뒤 variable을 설정한다.
-      - name: SHA-pinned official WARP client 연결 검증
+      - name: 검증된 WARP package cache 복원
+        id: warp-cache
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.cache/cloudflare-warp-apt
+          key: cloudflare-warp-noble-amd64-${{ github.run_id }}
+          restore-keys: cloudflare-warp-noble-amd64-
+
+      - name: 서명 검증한 official WARP client 연결 검증
+        id: connect-warp
         run: bash .github/scripts/connect-warp.sh
         env:
           CLOUDFLARE_WARP_TOS_ACCEPTED: ${{ vars.CLOUDFLARE_WARP_TOS_ACCEPTED }}
           WARP_ROUTE_MODE: proxy
+
+      - name: 새로 검증한 WARP package cache 저장
+        if: ${{ !cancelled() && steps.connect-warp.outputs.cache_key != '' }}
+        continue-on-error: true
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.cache/cloudflare-warp-apt
+          key: ${{ steps.connect-warp.outputs.cache_key }}
 
       - name: WARP smoke registration 정리
         if: always()

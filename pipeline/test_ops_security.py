@@ -1094,19 +1094,32 @@ class DeploymentSecurityTests(unittest.TestCase):
         self.assertNotIn("WARP 약관 승인 설정 사전 확인", workflow)
         self.assertLess(warp_script.index('CLOUDFLARE_WARP_TOS_ACCEPTED:-'),
                         warp_script.index('sudo apt-get update'))
+        # Official apt repository, verified by the pinned signing key instead
+        # of a fixed client version that Cloudflare can remove from its pool.
+        self.assertNotIn("WARP_PACKAGE_VERSION", warp_script)
         self.assertIn(
-            'WARP_PACKAGE_VERSION="2026.6.880.0"',
+            'WARP_APT_URL="https://pkg.cloudflareclient.com/"',
             warp_script,
         )
         self.assertIn(
-            "pkg.cloudflareclient.com/pool/noble/main/c/cloudflare-warp/",
+            'WARP_KEY_URL="https://pkg.cloudflareclient.com/pubkey.gpg"',
             warp_script,
         )
-        self.assertIn(
-            "648a7c7e9085f8e50d32a2adcacb0c2049fb72ebeb02ebe913becadee3ab0d4c",
-            warp_script,
+        self.assertRegex(
+            warp_script, r'readonly WARP_KEY_FINGERPRINT="[0-9A-F]{40}"'
         )
+        self.assertNotIn('WARP_KEY_FINGERPRINT="' + "0" * 40, warp_script)
+        self.assertIn("signed-by=", warp_script)
+        self.assertIn("shopt -s inherit_errexit", warp_script)
+        self.assertIn("gpgv --keyring", warp_script)
         self.assertIn("sha256sum --check --strict", warp_script)
+        self.assertNotIn("[trusted=yes]", warp_script)
+        self.assertNotIn("allow-insecure", warp_script.lower())
+        self.assertNotIn("apt-key", warp_script)
+        self.assertIn('installed_version}" != "${package_version}"', warp_script)
+        # The cached package is used only after the same signature checks.
+        fallback = warp_script.split("package_source=\"cache\"", 1)[1]
+        self.assertIn('verify_bundle "${bundle}"', fallback.split("apt-get install", 1)[0])
         self.assertIn(
             "registration new",
             warp_script,
@@ -1141,6 +1154,22 @@ class DeploymentSecurityTests(unittest.TestCase):
         self.assertIn("WARP_ROUTE_MODE: proxy", smoke_section)
         self.assertNotRegex(smoke_section, r"\${{\s*secrets\.")
         self.assertNotIn("warp-diag", smoke_section)
+
+        cache_restore = "actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684"
+        cache_save = "actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684"
+        for name, text in (
+            ("ci", smoke_section),
+            ("crawl", crawl_section),
+            ("diagnostic", (self.REPO_ROOT / ".github/workflows/law-network-diagnostic.yml").read_text(encoding="utf-8")),
+        ):
+            with self.subTest(workflow=name):
+                self.assertIn(cache_restore, text)
+                self.assertIn(cache_save, text)
+                self.assertEqual(text.count("path: ~/.cache/cloudflare-warp-apt"), 2)
+                self.assertIn("restore-keys: cloudflare-warp-noble-amd64-", text)
+                self.assertIn("key: ${{ steps.connect-warp.outputs.cache_key }}", text)
+                self.assertLess(text.index(cache_restore), text.index("bash .github/scripts/connect-warp.sh"))
+                self.assertLess(text.index("bash .github/scripts/connect-warp.sh"), text.index(cache_save))
 
     def test_production_install_and_base_are_content_locked(self):
         workflow = (

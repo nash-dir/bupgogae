@@ -94,7 +94,20 @@ def normalize_precedent_identity(number: str, court: str, source: str) -> tuple[
             r"([0-9]{4})([가-힣]{1,4})([0-9]+)", number,
         )
     if not match:
-        return number, court
+        # The tax source writes high-court branch panels as an abbreviated
+        # label, e.g. 전주부-2007-누-134 (광주고등법원 전주재판부). The label is
+        # never mapped to a court: only the year/code/serial is decoded, and the
+        # court still comes solely from the explicit 법원명 field. A supplied
+        # court that is not a high court contradicts the branch-panel label.
+        branch = re.fullmatch(
+            r"[가-힣]{1,4}부-([0-9]{4})-([가-힣]{1,4})-([0-9]+)", number,
+        )
+        if not branch:
+            return number, court
+        if court and "고등법원" not in court:
+            raise ValueError("conflicting_case_court")
+        year, code, serial = branch.groups()
+        return year + code + serial, court
     supplied_court, year, code, serial = match.groups()
     if len(supplied_court) > 64 or (court and court != supplied_court):
         raise ValueError("conflicting_case_court")

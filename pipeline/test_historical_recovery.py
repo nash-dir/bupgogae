@@ -117,6 +117,22 @@ class HistoricalRecoveryTests(unittest.TestCase):
                 self.assertRaisesRegex(CorrectionError, "source_changed"):
             recovery.resolve(altered["expectedList"], altered["expectedArchivedRaw"], fetch=self.body)
 
+    def test_changed_held_source_logs_field_shapes_not_values(self):
+        raw = recovery.entries()["242327"]["expectedArchivedRaw"]
+        original = {k: raw[k] for k in ("serial", "case_name", "case_number", "date", "court")}
+        check = self.db.raw_replay_checker()
+        with self.assertLogs("master_db", level="ERROR") as logs, \
+                self.assertRaisesRegex(ValueError, "quarantined_raw_changed_requires_review"):
+            check(dict(original, case_name=original["case_name"] + "(변경)"))
+        line = logs.output[-1]
+        self.assertIn("serial=242327 stage=replay_check fields=case_name:", line)
+        self.assertNotIn(original["case_name"][:4], line)
+        self.db.conn.execute("UPDATE cases SET inserted_at=inserted_at || 'x' WHERE serial='242327'")
+        with self.assertLogs("master_db", level="ERROR") as logs, \
+                self.assertRaisesRegex(ValueError, "quarantined_raw_changed_requires_review"):
+            check(original)
+        self.assertIn("serial=242327 stage=row_hash", logs.output[-1])
+
     def test_all_seven_raw_columns_are_bound(self):
         row = self.incoming(recovery.entries()["242327"])
         for column in ("inserted_at", "court", "case_number_clean"):

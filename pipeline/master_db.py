@@ -39,6 +39,29 @@ from serving_policy import SCHEMA as SERVING_SCHEMA, load_policy, table_exists, 
 log = get_logger(__name__)
 
 
+def _field_shape(value, limit=24):
+    """Character classes only (digit→9, Hangul→가); never the value itself."""
+    if value is None:
+        return "None"
+    if not isinstance(value, str):
+        return type(value).__name__
+    shape = "".join("9" if c.isdigit() else "가" if "가" <= c <= "힣"
+                    else c if c in " ,.()[]-~·/" else "?" for c in value[:limit])
+    return shape + ("…" if len(value) > limit else "")
+
+
+def _log_quarantine_change(serial, stage, observed=None, archived=None):
+    """Say which held field moved, so a review can start from the log alone."""
+    if stage == "row_hash" or not isinstance(observed, dict) or not isinstance(archived, dict):
+        log.error("격리 원문 변경 serial=%s stage=%s", serial, stage)
+        return
+    fields = sorted(k for k in set(observed) | set(archived)
+                    if k != "serial" and observed.get(k) != archived.get(k))
+    detail = ", ".join(f"{k}:{_field_shape(archived.get(k))}->{_field_shape(observed.get(k))}"
+                       for k in fields)
+    log.error("격리 원문 변경 serial=%s stage=%s fields=%s", serial, stage, detail or "-")
+
+
 def _same_source_fields(observed, archived):
     if observed == archived:
         return True
@@ -232,7 +255,11 @@ class MasterDB:
                     ).fetchone()
                     if held_row is not None:
                         held_row = dict(zip(RAW_COLUMNS, held_row))
-                        policy.held(held_row)
+                        try:
+                            policy.held(held_row)
+                        except ValueError:
+                            _log_quarantine_change(serial, "row_hash")
+                            raise
                         historical = raw.get("_historical_recovery")
                         if historical is not None:
                             from historical_recovery import verify_receipt
@@ -268,6 +295,12 @@ class MasterDB:
                         if _same_source_replay(raw, case, original):
                             skipped += 1
                             continue
+                        observed = raw.get("_source_raw")
+                        if observed is None:
+                            observed = {k: raw.get(k) for k in original}
+                        _log_quarantine_change(serial, "upsert", observed, original)
+                    else:
+                        _log_quarantine_change(serial, "missing_row")
                     raise ValueError("quarantined_raw_changed_requires_review")
 
                 receipt = raw.get("_known_error")
@@ -466,7 +499,11 @@ class MasterDB:
             if row is None:
                 raise ValueError("quarantined_raw_missing")
             row = dict(zip(RAW_COLUMNS, row))
-            policy.held(row)
+            try:
+                policy.held(row)
+            except ValueError:
+                _log_quarantine_change(original["serial"], "row_hash")
+                raise
             if list_fields is not None:
                 from historical_recovery import resolve
                 historical = resolve(list_fields, row)
@@ -476,6 +513,7 @@ class MasterDB:
             archived = {key: row[key] or "" for key in
                         ("serial", "case_name", "case_number", "date", "court")}
             if not _same_source_fields(original, archived):
+                _log_quarantine_change(original["serial"], "replay_check", original, archived)
                 raise ValueError("quarantined_raw_changed_requires_review")
             return archived
 

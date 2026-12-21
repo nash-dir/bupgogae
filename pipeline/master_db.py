@@ -78,6 +78,26 @@ def _same_source_fields(observed, archived):
     return left is not None and left == normalize_decision_date(archived["date"])
 
 
+def _same_held_source_fields(observed, archived):
+    """Replay equivalence for a held (quarantined) row only.
+
+    Since 2026-12-17 the source fills 법원명 on many old rows that were
+    archived with a blank court. A blank archived court filled in by the
+    source adds no conflicting value, so the held row is still the same
+    record: it stays held and its archived bytes are kept as they are. The
+    new court is not stored or trusted here. Any other field change, or a
+    court that changes from one value to another, still needs review.
+    """
+    if _same_source_fields(observed, archived):
+        return True
+    if not isinstance(observed, dict) or archived.get("court") != "":
+        return False
+    court = observed.get("court")
+    if not isinstance(court, str) or not court.strip():
+        return False
+    return _same_source_fields(dict(observed, court=""), archived)
+
+
 def _same_source_replay(raw, case, original):
     if "_source_raw" not in raw:
         return ({k: raw.get(k) for k in original} == original
@@ -512,7 +532,7 @@ class MasterDB:
                                 _historical_recovery=historical)
             archived = {key: row[key] or "" for key in
                         ("serial", "case_name", "case_number", "date", "court")}
-            if not _same_source_fields(original, archived):
+            if not _same_held_source_fields(original, archived):
                 _log_quarantine_change(original["serial"], "replay_check", original, archived)
                 raise ValueError("quarantined_raw_changed_requires_review")
             return archived

@@ -870,6 +870,15 @@ def _precedent_case(item, date_range: str, page: int, replay=None) -> dict:
             from reviewed_replays import resolve as resolve_reviewed_replay
             corrected = resolve_reviewed_replay(fields)
     except CorrectionError as exc:
+        # Public serial, reason and changed list-field NAMES only (no values).
+        changed = ""
+        entry = source_corrections.entries().get(f"{source_name}:{serial}")
+        if isinstance(entry, dict) and isinstance(entry.get("expectedList"), dict):
+            expected = entry["expectedList"]
+            changed = ",".join(sorted(k for k in set(expected) | set(fields)
+                                      if expected.get(k) != fields.get(k)))
+        log.error("  판례 정정 대조 실패 serial=%s range=%s page=%s reason=%s fields=%s",
+                  serial, date_range, page, _safe_failure_reason(exc), changed or "-")
         raise RangeFetchError(date_range, page, str(exc)) from exc
     if corrected is not None:
         start, separator, end = date_range.partition("~")
@@ -1374,7 +1383,7 @@ def publication_allowed(failed: list[dict], *, incremental=False, circuit_broken
         item.get("last_error") in {"request_failed", "source_case_number_changed"}
         or (item.get("kind") != "detc" and item.get("last_error") in {
             "known_error_source_unavailable", "missing_tax_case_court",
-            "invalid_case_number",
+            "invalid_case_number", "known_error_input_changed",
         })
         for item in failed
     ))

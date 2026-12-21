@@ -133,6 +133,37 @@ class HistoricalRecoveryTests(unittest.TestCase):
             check(original)
         self.assertIn("serial=242327 stage=row_hash", logs.output[-1])
 
+    def test_source_filling_a_blank_held_court_replays_without_writes(self):
+        raw = recovery.entries()["242327"]["expectedArchivedRaw"]
+        archived = {k: raw[k] for k in ("serial", "case_name", "case_number", "date", "court")}
+        self.assertEqual(archived["court"], "")
+        dotted = archived["date"][:4] + "." + archived["date"][4:6] + "." + archived["date"][6:]
+        before = list(self.db.conn.iterdump())
+        check = self.db.raw_replay_checker()
+        for observed in (dict(archived, court="서울행정법원"),
+                         dict(archived, court="서울행정법원", date=dotted)):
+            held = check(observed, "", None)
+            self.assertEqual(held, archived)  # The archived blank court is kept.
+            self.assertEqual(self.db.upsert_raw([held]), (0, 0, 1))
+        self.assertEqual(list(self.db.conn.iterdump()), before)
+        # Filling the court never excuses any other change.
+        for observed in (dict(archived, court="서울행정법원", case_name=archived["case_name"] + "x"),
+                         dict(archived, court="서울행정법원", case_number="2099구합1"),
+                         dict(archived, court="서울행정법원", date="20000101"),
+                         dict(archived, court="   ")):
+            with self.assertLogs("master_db", level="ERROR"), \
+                    self.assertRaisesRegex(ValueError, "quarantined_raw_changed_requires_review"):
+                check(observed, "", None)
+
+    def test_only_a_blank_archived_court_may_be_filled(self):
+        from master_db import _same_held_source_fields
+        base = dict(serial="1", case_name="가", case_number="2000다1", date="20000101")
+        self.assertTrue(_same_held_source_fields(dict(base, court="대법원"), dict(base, court="")))
+        self.assertTrue(_same_held_source_fields(dict(base, court="대법원"), dict(base, court="대법원")))
+        self.assertFalse(_same_held_source_fields(dict(base, court="서울고등법원"), dict(base, court="대법원")))
+        self.assertFalse(_same_held_source_fields(dict(base, court=""), dict(base, court="대법원")))
+        self.assertFalse(_same_held_source_fields(dict(base, court=None), dict(base, court="")))
+
     def test_all_seven_raw_columns_are_bound(self):
         row = self.incoming(recovery.entries()["242327"])
         for column in ("inserted_at", "court", "case_number_clean"):

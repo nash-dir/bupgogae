@@ -72,6 +72,22 @@ class SourceCorrectionTests(unittest.TestCase):
             self.assertIsNone(corrections.resolve(dict(self.fields, 데이터출처명="other")))
             fetch.assert_not_called()
 
+    def test_changed_pinned_input_logs_serial_and_field_names_only(self):
+        changed = dict(self.fields, 법원명="대법원")
+        with mock.patch.object(corrections, "fetch_judgment") as fetch, \
+                self.assertLogs("crawler_runner", level="ERROR") as logs, \
+                self.assertRaises(runner.RangeFetchError) as caught:
+            runner._precedent_case(self.item(changed), "20261211", 1)
+        fetch.assert_not_called()
+        self.assertEqual(caught.exception.reason, "known_error_input_changed")
+        line = logs.output[-1]
+        self.assertIn("serial=613735 range=20261211 page=1 reason=known_error_input_changed fields=법원명", line)
+        self.assertNotIn("대법원", line)
+        self.assertTrue(runner.publication_allowed(
+            [{"kind": "precedent", "last_error": "known_error_input_changed"}], incremental=True))
+        self.assertFalse(runner.publication_allowed(
+            [{"kind": "detc", "last_error": "known_error_input_changed"}], incremental=True))
+
     def test_exact_referral_and_bounded_readonly_lookup_have_no_oc(self):
         referral = mock.MagicMock(status_code=302, headers={"Location": self.entry["originalUrl"]})
         referral.__enter__.return_value = referral

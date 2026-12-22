@@ -156,6 +156,50 @@ class LawResponseContractTests(unittest.TestCase):
             with self.subTest(number=number), self.assertRaises(runner.RangeFetchError):
                 runner._precedent_case(item, "20260923", 1)
 
+    def test_tax_branch_panel_number_decodes_without_guessing_court(self):
+        item = ET.fromstring(fixture("day.xml.gz")).find("prec")
+        item.find("사건번호").text = "전주부-2007-누-134"
+        item.find("선고일자").text = "2007.09.14"
+        # The list omits the court: the label is not mapped to one, so the row
+        # stays a known missing-court case instead of an unparseable number.
+        item.find("법원명").text = ""
+        with self.assertRaises(runner.RangeFetchError) as caught:
+            runner._precedent_case(item, "20070901~20070930", 2)
+        self.assertEqual(caught.exception.reason, "missing_tax_case_court")
+        item.find("법원명").text = "광주고등법원"
+        row = runner._precedent_case(item, "20070901~20070930", 2)
+        self.assertEqual((row["case_number"], row["court"]), ("2007누134", "광주고등법원"))
+        self.assertEqual(row["_source_raw"]["case_number"], "전주부-2007-누-134")
+        item.find("법원명").text = "전주지방법원"
+        with self.assertRaises(runner.RangeFetchError) as caught:
+            runner._precedent_case(item, "20070901~20070930", 2)
+        self.assertEqual(caught.exception.reason, "conflicting_case_court")
+        item.find("법원명").text = "광주고등법원"
+        for number in ("전주부-07-누-134", "전주부2007누134", "전주부-2007-누-134,135", "제1부-2007-누"):
+            item.find("사건번호").text = number
+            with self.subTest(number=number), self.assertRaises(runner.RangeFetchError):
+                runner._precedent_case(item, "20070901~20070930", 2)
+
+    def test_tax_branch_panel_with_full_court_name_must_match_the_court(self):
+        from law_normalization import normalize_precedent_identity
+        source = "국세법령정보시스템"
+        number = "광주고등법원제주부-2006-누-332"
+        self.assertEqual(normalize_precedent_identity(number, "광주고등법원", source),
+                         ("2006누332", "광주고등법원"))
+        # The label names a court, but only 법원명 supplies it.
+        self.assertEqual(normalize_precedent_identity(number, "", source), ("2006누332", ""))
+        for court in ("대전고등법원", "제주지방법원"):
+            with self.subTest(court=court), self.assertRaisesRegex(ValueError, "conflicting_case_court"):
+                normalize_precedent_identity(number, court, source)
+        for bad in ("광주고등법원-2006-누-332x", "광주고등법원제주-2006-누-332", "고등법원제주부-2006-누-332"):
+            with self.subTest(bad=bad):
+                self.assertEqual(normalize_precedent_identity(bad, "광주고등법원", source)[0], bad)
+
+    def test_branch_panel_label_is_only_decoded_for_the_tax_source(self):
+        from law_normalization import normalize_precedent_identity
+        self.assertEqual(normalize_precedent_identity("전주부-2007-누-134", "", "대법원"),
+                         ("전주부-2007-누-134", ""))
+
     def test_later_page_failure_keeps_backlog_and_writes_no_partial_rows(self):
         db = mock.Mock()
         with mock.patch.object(runner, "fetch_xml_safe", side_effect=[fixture("month-1.xml.gz"), None]), mock.patch.object(runner.time, "sleep"):

@@ -94,19 +94,22 @@ def normalize_precedent_identity(number: str, court: str, source: str) -> tuple[
             r"([0-9]{4})([가-힣]{1,4})([0-9]+)", number,
         )
     if not match:
-        # The tax source writes high-court branch panels as an abbreviated
-        # label, e.g. 전주부-2007-누-134 (광주고등법원 전주재판부). The label is
-        # never mapped to a court: only the year/code/serial is decoded, and the
-        # court still comes solely from the explicit 법원명 field. A supplied
-        # court that is not a high court contradicts the branch-panel label.
+        # The tax source writes high-court branch panels either as an
+        # abbreviated label, e.g. 전주부-2007-누-134 (광주고등법원 전주재판부),
+        # or with the full court name, e.g. 광주고등법원제주부-2006-누-332.
+        # The label is never mapped to a court: only the year/code/serial is
+        # decoded, and the court still comes solely from the explicit 법원명
+        # field. A supplied court that is not a high court, or that differs
+        # from a full court name in the label, contradicts the label.
         branch = re.fullmatch(
-            r"[가-힣]{1,4}부-([0-9]{4})-([가-힣]{1,4})-([0-9]+)", number,
+            r"(?:([가-힣]{1,8}고등법원)[가-힣]{1,4}|[가-힣]{1,4})부"
+            r"-([0-9]{4})-([가-힣]{1,4})-([0-9]+)", number,
         )
         if not branch:
             return number, court
-        if court and "고등법원" not in court:
+        named, year, code, serial = branch.groups()
+        if court and ("고등법원" not in court or (named and court != named)):
             raise ValueError("conflicting_case_court")
-        year, code, serial = branch.groups()
         return year + code + serial, court
     supplied_court, year, code, serial = match.groups()
     if len(supplied_court) > 64 or (court and court != supplied_court):

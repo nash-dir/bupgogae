@@ -180,6 +180,21 @@ class LawResponseContractTests(unittest.TestCase):
             with self.subTest(number=number), self.assertRaises(runner.RangeFetchError):
                 runner._precedent_case(item, "20070901~20070930", 2)
 
+    def test_tax_branch_panel_with_full_court_name_must_match_the_court(self):
+        from law_normalization import normalize_precedent_identity
+        source = "국세법령정보시스템"
+        number = "광주고등법원제주부-2006-누-332"
+        self.assertEqual(normalize_precedent_identity(number, "광주고등법원", source),
+                         ("2006누332", "광주고등법원"))
+        # The label names a court, but only 법원명 supplies it.
+        self.assertEqual(normalize_precedent_identity(number, "", source), ("2006누332", ""))
+        for court in ("대전고등법원", "제주지방법원"):
+            with self.subTest(court=court), self.assertRaisesRegex(ValueError, "conflicting_case_court"):
+                normalize_precedent_identity(number, court, source)
+        for bad in ("광주고등법원-2006-누-332x", "광주고등법원제주-2006-누-332", "고등법원제주부-2006-누-332"):
+            with self.subTest(bad=bad):
+                self.assertEqual(normalize_precedent_identity(bad, "광주고등법원", source)[0], bad)
+
     def test_branch_panel_label_is_only_decoded_for_the_tax_source(self):
         from law_normalization import normalize_precedent_identity
         self.assertEqual(normalize_precedent_identity("전주부-2007-누-134", "", "대법원"),

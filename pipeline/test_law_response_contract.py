@@ -171,9 +171,16 @@ class LawResponseContractTests(unittest.TestCase):
         self.assertEqual((row["case_number"], row["court"]), ("2007누134", "광주고등법원"))
         self.assertEqual(row["_source_raw"]["case_number"], "전주부-2007-누-134")
         item.find("법원명").text = "전주지방법원"
-        with self.assertRaises(runner.RangeFetchError) as caught:
+        with self.assertLogs("crawler_runner", level="ERROR") as logs, \
+                self.assertRaises(runner.RangeFetchError) as caught:
             runner._precedent_case(item, "20070901~20070930", 2)
         self.assertEqual(caught.exception.reason, "conflicting_case_court")
+        self.assertIn("shape=가가가-9999-가-999 court=district court_shape=가가가가가가", logs.output[-1])
+        self.assertNotIn("전주", logs.output[-1])
+        self.assertTrue(runner.publication_allowed(
+            [{"kind": "precedent", "last_error": "conflicting_case_court"}], incremental=True))
+        self.assertFalse(runner.publication_allowed(
+            [{"kind": "detc", "last_error": "conflicting_case_court"}], incremental=True))
         item.find("법원명").text = "광주고등법원"
         for number in ("전주부-07-누-134", "전주부2007누134", "전주부-2007-누-134,135", "제1부-2007-누"):
             item.find("사건번호").text = number

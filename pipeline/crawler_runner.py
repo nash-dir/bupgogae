@@ -813,6 +813,21 @@ def _required_case_number(raw_number: str, source: str, page: int) -> str:
     return raw_number
 
 
+def _court_kind(court: str) -> str:
+    """법원명의 종류만 남긴다 (원문은 기록하지 않음)."""
+    if not court:
+        return "empty"
+    if court == "대법원":
+        return "supreme"
+    if "고등법원" in court:
+        return "high"
+    if "지방법원" in court or court.endswith("지원"):
+        return "district"
+    if court.endswith("법원"):
+        return "other_court"
+    return "other"
+
+
 def _case_number_shape(raw_number: str, limit: int = 40) -> str:
     """사건번호의 문자 종류만 남긴 형태 (숫자→9, 한글→가, 그 외 기호는 유지)."""
     shape = []
@@ -891,6 +906,10 @@ def _precedent_case(item, date_range: str, page: int, replay=None) -> dict:
             source_name,
         )
     except ValueError as exc:
+        # Public serial, number shape and a court class only (no raw text).
+        log.error("  사건 법원 불일치 serial=%s range=%s page=%s shape=%s court=%s court_shape=%s",
+                  serial, date_range, page, _case_number_shape(get_text(item, "사건번호")),
+                  _court_kind(get_text(item, "법원명")), _case_number_shape(get_text(item, "법원명")))
         raise RangeFetchError(date_range, page, "conflicting_case_court") from exc
     try:
         case_number = _required_case_number(number, date_range, page)
@@ -1384,6 +1403,7 @@ def publication_allowed(failed: list[dict], *, incremental=False, circuit_broken
         or (item.get("kind") != "detc" and item.get("last_error") in {
             "known_error_source_unavailable", "missing_tax_case_court",
             "invalid_case_number", "known_error_input_changed",
+            "conflicting_case_court",
         })
         for item in failed
     ))

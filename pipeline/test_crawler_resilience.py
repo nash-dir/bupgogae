@@ -597,7 +597,7 @@ class PublicationGateTests(unittest.TestCase):
     def test_healthy_incremental_exports_successful_ranges_and_retains_failed_work(self):
         for reason in ("request_failed", "missing_tax_case_court", "known_error_source_unavailable",
                        "source_case_number_changed", "invalid_case_number",
-                       "known_error_input_changed"):
+                       "known_error_input_changed", "conflicting_case_court"):
             with self.subTest(reason=reason):
                 self._run_partial_crawl(reason=reason)
 

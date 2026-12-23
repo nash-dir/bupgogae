@@ -272,7 +272,17 @@ jobs:
       - name: 법제처 WARP 경로 선택 (API key 없음)
         id: warp-route
         if: ${{ inputs.verify_handoff_only != true && steps.direct-route.outputs.needs_warp == 'true' }}
-        run: python pipeline/network_diagnostics.py --select warp --output-file "$GITHUB_OUTPUT"
+        timeout-minutes: 8
+        # A failed selection writes no output. On SOCKS "host unreachable" the
+        # same WARP egress usually stays unreachable for the whole run, so
+        # re-register once (new ephemeral identity, no credential) and probe
+        # again after a pause before giving up.
+        run: |
+          python pipeline/network_diagnostics.py --select warp --output-file "$GITHUB_OUTPUT" && exit 0
+          echo "::warning::법제처 WARP 경로 실패, WARP 재등록 후 한 번 더 확인합니다"
+          bash .github/scripts/rotate-warp.sh
+          sleep 20
+          python pipeline/network_diagnostics.py --select warp --output-file "$GITHUB_OUTPUT"
 
       - name: 원문 대조한 과거 보류만 복구 (명시적 수동 실행)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.recover_reviewed_historical == true && inputs.verify_handoff_only != true }}

@@ -1058,6 +1058,18 @@ class DeploymentSecurityTests(unittest.TestCase):
             self.assertNotRegex(step, r"\${{\s*secrets\.")
             self.assertIn('inputs.verify_handoff_only != true', step)
             self.assertIn(f'--select {group} --output-file "$GITHUB_OUTPUT"', step)
+        route_step = crawl_section.split("- name: 법제처 WARP 경로 선택", 1)[1].split("\n      - name:", 1)[0]
+        # One bounded WARP re-registration retry, keyless, inside the same step.
+        self.assertIn("timeout-minutes: 8", route_step)
+        self.assertEqual(route_step.count("bash .github/scripts/rotate-warp.sh"), 1)
+        self.assertEqual(route_step.count('--select warp --output-file "$GITHUB_OUTPUT"'), 2)
+        self.assertLess(route_step.index("--select warp"), route_step.index("rotate-warp.sh"))
+        rotate = (self.REPO_ROOT / ".github/scripts/rotate-warp.sh").read_text(encoding="utf-8")
+        self.assertIn("set -Eeuo pipefail", rotate)
+        self.assertIn("registration new", rotate)
+        self.assertIn("mode proxy", rotate)
+        for forbidden in ("BUPGOGAE", "secrets", "law.go.kr", "WARP_PRIVATE_KEY"):
+            self.assertNotIn(forbidden, rotate)
         metadata_step = crawl_section.split("- name: 원문 대조한 메타데이터만", 1)[1].split("\n      - name:", 1)[0]
         self.assertIn("inputs.correct_reviewed_metadata == true", metadata_step)
         self.assertIn("inputs.full_bootstrap != true", metadata_step)

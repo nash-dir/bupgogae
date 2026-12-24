@@ -47,6 +47,12 @@ _stats = {
 
 MAX_ATTEMPTS = 5
 RETRYABLE_STATUS_CODES = {408, 429}
+# The search and service endpoints are fixed paths, so a 404 there is not a
+# missing resource. Since Dec 24 law.go.kr answers 404 in short bursts (6-13
+# consecutive ranges, about 20 seconds) and the same dates succeed later. A
+# few spaced retries ride out a burst; the cap keeps a real outage from
+# stalling the run before the circuit breaker sees it.
+MAX_NOT_FOUND_ATTEMPTS = 4
 MAX_XML_BYTES = 5 * 1024 * 1024
 
 
@@ -120,7 +126,8 @@ def _request_error_kind(error: requests.exceptions.RequestException) -> str:
 
 
 def _is_retryable_status(status_code: int) -> bool:
-    return status_code in RETRYABLE_STATUS_CODES or 500 <= status_code <= 599
+    return (status_code in RETRYABLE_STATUS_CODES or status_code == 404
+            or 500 <= status_code <= 599)
 
 
 def _read_bounded_body(response) -> bytes:
@@ -214,6 +221,8 @@ def fetch_xml_safe(date_str=None, page=1, target="prec", query=None, sort=None):
                 _stats["success"] += 1
                 return content
 
+            attempt_limit = (MAX_NOT_FOUND_ATTEMPTS if response.status_code == 404
+                             else MAX_ATTEMPTS)
             if not _is_retryable_status(response.status_code):
                 log.error(
                     "❌ 법제처 API 요청 실패 "
@@ -222,10 +231,10 @@ def fetch_xml_safe(date_str=None, page=1, target="prec", query=None, sort=None):
                 )
                 break
 
-            if attempt_index == MAX_ATTEMPTS - 1:
+            if attempt_index >= attempt_limit - 1:
                 log.error(
                     "❌ 법제처 API 요청 실패 "
-                    f"(status={response.status_code}, attempts={MAX_ATTEMPTS})"
+                    f"(status={response.status_code}, attempts={attempt_index + 1})"
                 )
                 break
 
@@ -234,7 +243,7 @@ def fetch_xml_safe(date_str=None, page=1, target="prec", query=None, sort=None):
             log.warning(
                 "⚠️ 법제처 API 재시도 "
                 f"(kind=transient, status={response.status_code}, "
-                f"next_attempt={attempt_index + 2}/{MAX_ATTEMPTS}, "
+                f"next_attempt={attempt_index + 2}/{attempt_limit}, "
                 f"backoff={backoff}s)"
             )
             time.sleep(backoff)

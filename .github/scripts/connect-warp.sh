@@ -340,7 +340,7 @@ timeout --kill-after=5s 30s \
 route_verified=false
 for _ in {1..30}; do
   proxy_args=(--noproxy '' --proxy socks5h://127.0.0.1:40000)
-  warp_status="$(
+  trace="$(
     curl \
       --fail \
       --silent \
@@ -350,11 +350,15 @@ for _ in {1..30}; do
       --connect-timeout 5 \
       --max-time 10 \
       "${proxy_args[@]}" \
-      "${WARP_TRACE_URL}" 2>/dev/null |
-      awk -F= '$1 == "warp" { print $2; exit }' ||
+      "${WARP_TRACE_URL}" 2>/dev/null ||
       true
   )"
+  warp_status="$(awk -F= '$1 == "warp" { print $2; exit }' <<<"${trace}")"
   if [[ "${warp_status}" == "on" || "${warp_status}" == "plus" ]]; then
+    # Only the Cloudflare edge code (e.g. LAX), never the exit IP, so failures
+    # can be compared by WARP exit location across runs.
+    warp_colo="$(awk -F= '$1 == "colo" && $2 ~ /^[A-Z]{3}$/ { print $2; exit }' <<<"${trace}")"
+    echo "WARP exit colo=${warp_colo:-unknown}"
     route_verified=true
     break
   fi

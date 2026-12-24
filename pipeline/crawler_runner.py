@@ -151,6 +151,31 @@ BACKLOG_FAILURE_REASONS = {
     "xml_parse_failed",
 }
 
+# Failures that say the source or the route answered badly for this request.
+# They can clear on a later attempt, and a run of them means the API itself is
+# unreachable or misbehaving, so they feed the circuit breaker.
+TRANSPORT_FAILURE_REASONS = {
+    "request_failed", "empty_response", "xml_parse_failed", "page_count_mismatch",
+    "result_count_mismatch", "total_count_changed", "invalid_total_count",
+    "missing_total_count", "unexpected_items_after_last_page", "configured_page_limit_exceeded",
+}
+# Failures that point at the API contract, the pipeline itself or work that
+# never ran. These never publish around themselves.
+SYSTEMIC_FAILURE_REASONS = {
+    "unexpected_xml_root", "api_error_envelope", "internal_error", "range_fetch_error",
+    "scheduled_not_attempted", "circuit_breaker_not_attempted",
+    "initial_detc_scan_not_attempted", "bootstrap_not_attempted", "legacy_state",
+}
+# Everything else in BACKLOG_FAILURE_REASONS is a reviewed-data or row-level
+# rejection for one range: the range is written atomically, so a failure
+# leaves its archived rows untouched and the range stays in the backlog. Such
+# failures repeat on every retry until someone reviews them, so they must not
+# trip the circuit breaker, and a few of them must not hold back every other
+# verified update. Many at once suggest a systemic source change instead.
+ROW_LEVEL_FAILURE_REASONS = (BACKLOG_FAILURE_REASONS - TRANSPORT_FAILURE_REASONS
+                             - SYSTEMIC_FAILURE_REASONS)
+MAX_ISOLATED_PRECEDENT_FAILURES = 30
+
 
 class RangeFetchError(RuntimeError):
     """날짜 범위 또는 헌재 페이지를 완전하게 수집하지 못한 상태."""
@@ -1338,7 +1363,11 @@ def crawl_scan_ranges(
             pending_by_key.pop(backlog_key, None)
         except Exception as exc:
             errors += 1
-            consecutive_failures += 1
+            # A reviewed-data rejection repeats on every retry by design.
+            # Counting it would let a handful of held ranges, retried first,
+            # stop every later range (Dec 18-21). It neither counts nor resets.
+            if _safe_failure_reason(exc) not in ROW_LEVEL_FAILURE_REASONS:
+                consecutive_failures += 1
             previous = prior_by_key.get(backlog_key, {})
             previous_pages = previous.get("failed_pages", [])
             page = exc.page if isinstance(exc, RangeFetchError) else None
@@ -1395,18 +1424,38 @@ def crawl_scan_ranges(
 
 
 def publication_allowed(failed: list[dict], *, incremental=False, circuit_broken=False) -> bool:
-    """미반영 범위를 재시도하며 검증된 증분만 내보낸다."""
+    """미반영 범위를 재시도하며 검증된 증분만 내보낸다.
+
+    A precedent range is fetched and written atomically, so any failed range
+    keeps its archived rows and stays in the backlog. An incremental run can
+    therefore publish around retrieval failures and a bounded number of
+    row-level rejections. It never publishes around a systemic reason, a
+    broken circuit, an unknown reason or more isolated rejections than
+    MAX_ISOLATED_PRECEDENT_FAILURES, which would look like a source change.
+    detc pages keep the stricter original rule.
+    """
     if circuit_broken:
         return False
-    return not failed or (incremental and all(
-        item.get("last_error") in {"request_failed", "source_case_number_changed"}
-        or (item.get("kind") != "detc" and item.get("last_error") in {
-            "known_error_source_unavailable", "missing_tax_case_court",
-            "invalid_case_number", "known_error_input_changed",
-            "conflicting_case_court",
-        })
-        for item in failed
-    ))
+    if not failed:
+        return True
+    if not incremental:
+        return False
+    isolated = 0
+    for item in failed:
+        reason = item.get("last_error")
+        if reason in {"request_failed", "source_case_number_changed"}:
+            pass
+        elif item.get("kind") == "detc":
+            return False
+        elif reason in TRANSPORT_FAILURE_REASONS:
+            pass
+        elif reason in ROW_LEVEL_FAILURE_REASONS:
+            isolated += 1
+        else:
+            return False
+        if reason == "source_case_number_changed" and item.get("kind") != "detc":
+            isolated += 1
+    return isolated <= MAX_ISOLATED_PRECEDENT_FAILURES
 
 
 def backlog_counts(backlog: list[dict]) -> tuple[int, int, int]:

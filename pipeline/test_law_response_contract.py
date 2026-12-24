@@ -75,6 +75,31 @@ class LawResponseContractTests(unittest.TestCase):
         self.assertEqual(len(rows), 26)
         self.assertTrue(all(r["date"] == "20181101" for r in rows))
 
+    def test_not_found_bursts_are_retried_a_bounded_number_of_times(self):
+        missing = mock.Mock(status_code=404, headers={})
+        session = mock.Mock()
+        session.get.side_effect = [missing, missing, response(b"<PrecSearch/>")]
+        with mock.patch.object(api, "_get_session", return_value=session), \
+                mock.patch.object(api.time, "sleep") as sleep:
+            self.assertEqual(api.fetch_xml_safe("20181101"), b"<PrecSearch/>")
+        self.assertEqual(session.get.call_count, 3)
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [5, 10])
+
+        session = mock.Mock()
+        session.get.return_value = missing
+        with mock.patch.object(api, "_get_session", return_value=session), \
+                mock.patch.object(api.time, "sleep"):
+            self.assertIsNone(api.fetch_xml_safe("20181101"))
+        self.assertEqual(session.get.call_count, api.MAX_NOT_FOUND_ATTEMPTS)
+
+        for status in (400, 401, 403):
+            session = mock.Mock()
+            session.get.return_value = mock.Mock(status_code=status, headers={})
+            with self.subTest(status=status), mock.patch.object(api, "_get_session", return_value=session), \
+                    mock.patch.object(api.time, "sleep"):
+                self.assertIsNone(api.fetch_xml_safe("20181101"))
+                self.assertEqual(session.get.call_count, 1)
+
     def test_invalid_request_dates_never_reach_transport(self):
         for value in ("20180230", "20181130~20181101", "20181101~", "2018.11.01", "20181101~20181130~20181201"):
             with self.subTest(value=value), mock.patch.object(api, "_get_session") as session:

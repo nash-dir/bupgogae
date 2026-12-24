@@ -516,13 +516,57 @@ class PublicationGateTests(unittest.TestCase):
         self.assertFalse(crawler_runner.publication_allowed(failed))
         self.assertTrue(crawler_runner.publication_allowed(failed, incremental=True))
         self.assertFalse(crawler_runner.publication_allowed(failed, incremental=True, circuit_broken=True))
-        for reason in ("missing_case_number", "unexpected_xml_root", "missing_total_count",
-                       "known_error_review_required", "merged_case_members_removed",
-                       "reference_record_removed_or_changed", "scheduled_not_attempted",
-                       "circuit_breaker_not_attempted", "initial_detc_scan_not_attempted", "legacy_state"):
+        # Systemic, unknown or never-attempted work never publishes around itself.
+        for reason in ("unexpected_xml_root", "api_error_envelope", "internal_error",
+                       "range_fetch_error", "reference_record_removed_or_changed",
+                       "scheduled_not_attempted", "circuit_breaker_not_attempted",
+                       "initial_detc_scan_not_attempted", "legacy_state", "OC=private"):
             with self.subTest(reason=reason):
                 self.assertFalse(crawler_runner.publication_allowed(
                     [*failed, {"last_error": reason}], incremental=True))
+        # A precedent range is written atomically, so a row-level rejection or a
+        # response-level failure keeps its archived rows and can wait in the backlog.
+        for reason in ("missing_case_number", "missing_total_count", "known_error_review_required",
+                       "merged_case_members_removed", "quarantined_raw_changed_requires_review"):
+            with self.subTest(reason=reason):
+                self.assertTrue(crawler_runner.publication_allowed(
+                    [*failed, {"last_error": reason}], incremental=True))
+                self.assertFalse(crawler_runner.publication_allowed(
+                    [*failed, {"last_error": reason}]))
+                self.assertFalse(crawler_runner.publication_allowed(
+                    [*failed, {"kind": "detc", "last_error": reason}], incremental=True))
+
+    def test_many_isolated_rejections_look_systemic_and_block(self):
+        cap = crawler_runner.MAX_ISOLATED_PRECEDENT_FAILURES
+        held = [{"last_error": "quarantined_raw_changed_requires_review"}] * cap
+        retrieval = [{"last_error": "request_failed"}] * (cap * 2)
+        self.assertTrue(crawler_runner.publication_allowed(held + retrieval, incremental=True))
+        self.assertFalse(crawler_runner.publication_allowed(
+            held + [{"last_error": "source_case_number_changed"}], incremental=True))
+
+    def test_row_level_rejections_do_not_trip_the_circuit_breaker(self):
+        db = mock.Mock()
+        db.upsert_raw.return_value = (1, 0, 0)
+        ranges = [(f"2026{m:02d}01", f"2026{m:02d}28") for m in range(1, 13)]
+        held = set(r[0] for r in ranges[:10])
+
+        def fetch(value, replay=None):
+            if value.split("~")[0] in held:
+                raise crawler_runner.RangeFetchError(value, 1, "quarantined_raw_changed_requires_review")
+            return one_case("9")
+
+        with mock.patch.object(crawler_runner, "CIRCUIT_BREAKER_THRESHOLD", 3):
+            result = crawler_runner.crawl_scan_ranges(db, ranges, fetcher=fetch, sleep_fn=lambda: None)
+        self.assertFalse(result["circuit_broken"])
+        self.assertEqual(db.upsert_raw.call_count, 2)
+        self.assertEqual(len(result["failed"]), 10)
+
+        def outage(value, replay=None):
+            raise crawler_runner.RangeFetchError(value, 1, "request_failed")
+
+        with mock.patch.object(crawler_runner, "CIRCUIT_BREAKER_THRESHOLD", 3):
+            result = crawler_runner.crawl_scan_ranges(mock.Mock(), ranges, fetcher=outage, sleep_fn=lambda: None)
+        self.assertTrue(result["circuit_broken"])
 
     def _run_partial_crawl(self, *, blocked=False, reason="request_failed", full_bootstrap=False,
                            mode=crawler_runner.BACKLOG_MODE_INCREMENTAL, circuit=False, invalid_baseline=False):
@@ -597,7 +641,8 @@ class PublicationGateTests(unittest.TestCase):
     def test_healthy_incremental_exports_successful_ranges_and_retains_failed_work(self):
         for reason in ("request_failed", "missing_tax_case_court", "known_error_source_unavailable",
                        "source_case_number_changed", "invalid_case_number",
-                       "known_error_input_changed", "conflicting_case_court"):
+                       "known_error_input_changed", "conflicting_case_court",
+                       "missing_case_number", "missing_case_court", "merged_case_members_removed"):
             with self.subTest(reason=reason):
                 self._run_partial_crawl(reason=reason)
 
@@ -605,10 +650,8 @@ class PublicationGateTests(unittest.TestCase):
         for options in (
                 {"full_bootstrap": True},
                 {"mode": crawler_runner.BACKLOG_MODE_FULL_BOOTSTRAP},
-                {"reason": "missing_case_number"},
-                {"reason": "missing_case_court"},
                 {"reason": "unexpected_xml_root"},
-                {"reason": "merged_case_members_removed"},
+                {"reason": "internal_error"},
                 {"circuit": True},
                 {"invalid_baseline": True}):
             with self.subTest(options=options):

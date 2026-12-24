@@ -41,15 +41,16 @@ warp 15s mode proxy >/dev/null
 warp 30s connect >/dev/null
 
 for _ in {1..30}; do
-  warp_status="$(
+  trace="$(
     curl --fail --silent --show-error --proto '=https' --tlsv1.2 \
       --connect-timeout 5 --max-time 10 \
       --noproxy '' --proxy socks5h://127.0.0.1:40000 \
-      "${WARP_TRACE_URL}" 2>/dev/null |
-      awk -F= '$1 == "warp" { print $2; exit }' || true
+      "${WARP_TRACE_URL}" 2>/dev/null || true
   )"
+  warp_status="$(awk -F= '$1 == "warp" { print $2; exit }' <<<"${trace}")"
+  warp_colo="$(awk -F= '$1 == "colo" && $2 ~ /^[A-Z]{3}$/ { print $2; exit }' <<<"${trace}")"
   if [[ "${warp_status}" == "on" || "${warp_status}" == "plus" ]]; then
-    echo "WARP re-registered and proxy route verified"
+    echo "WARP re-registered and proxy route verified colo=${warp_colo:-unknown}"
     exit 0
   fi
   sleep 2
